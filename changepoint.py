@@ -351,3 +351,133 @@ class BayesianChangepointDetector:
 
         combined = weight_bocd * cp + weight_entropy * eg_norm
         return np.clip(combined, 0.0, 1.0)
+
+
+class ChangepointHMMFusion:
+    """
+    Fuse BOCD changepoint signals with HMM uncertainty and posterior drift.
+
+    This intentionally builds on BayesianChangepointDetector instead of
+    introducing a second detector implementation. The result can be used by
+    the signal generator to reduce hysteresis during high-urgency transitions
+    while damping confidence during unstable periods.
+    """
+
+    def __init__(
+        self,
+        cp_weight: float = 0.5,
+        entropy_weight: float = 0.3,
+        posterior_shift_weight: float = 0.2,
+        urgency_threshold: float = 0.4,
+        entropy_gradient_window: int = 5,
+    ):
+        total = cp_weight + entropy_weight + posterior_shift_weight
+        if total <= 0:
+            raise ValueError("fusion weights must sum to a positive value")
+
+        self.cp_weight = cp_weight / total
+        self.entropy_weight = entropy_weight / total
+        self.posterior_shift_weight = posterior_shift_weight / total
+        self.urgency_threshold = urgency_threshold
+        self.entropy_gradient_window = entropy_gradient_window
+
+    @classmethod
+    def from_config(cls, config: dict) -> "ChangepointHMMFusion":
+        """Build a fusion helper from config.yaml-style settings."""
+        fusion_cfg = config.get("changepoint", {}).get("fusion", {})
+        return cls(
+            cp_weight=fusion_cfg.get("cp_weight", 0.5),
+            entropy_weight=fusion_cfg.get("entropy_weight", 0.3),
+            posterior_shift_weight=fusion_cfg.get("posterior_shift_weight", 0.2),
+            urgency_threshold=fusion_cfg.get("urgency_threshold", 0.4),
+            entropy_gradient_window=fusion_cfg.get(
+                "entropy_gradient_window", 5
+            ),
+        )
+
+    def compute_transition_urgency(
+        self,
+        cp_prob: np.ndarray,
+        entropy: np.ndarray,
+        posteriors: np.ndarray,
+        n_states: int,
+    ) -> np.ndarray:
+        """
+        Compute a per-bar transition urgency score in [0, 1].
+
+        The score combines BOCD changepoint probability, rising HMM entropy,
+        and posterior movement between consecutive bars.
+        """
+        T = min(len(cp_prob), len(entropy), len(posteriors))
+        if T == 0:
+            return np.array([])
+
+        cp = np.clip(cp_prob[:T], 0.0, 1.0)
+
+        max_entropy = np.log2(n_states) if n_states > 1 else 1.0
+        norm_entropy = np.clip(entropy[:T] / max_entropy, 0.0, 1.0)
+
+        posterior_shift = np.zeros(T)
+        for t in range(1, T):
+            posterior_shift[t] = 0.5 * np.sum(
+                np.abs(posteriors[t] - posteriors[t - 1])
+            )
+        posterior_shift = np.clip(posterior_shift, 0.0, 1.0)
+
+        entropy_grad = np.zeros(T)
+        w = max(int(self.entropy_gradient_window), 1)
+        for t in range(w, T):
+            entropy_grad[t] = max(0.0, entropy[t] - entropy[t - w])
+        eg_max = entropy_grad.max()
+        if eg_max > 0:
+            entropy_grad = entropy_grad / eg_max
+
+        urgency = (
+            self.cp_weight * cp
+            + self.entropy_weight * norm_entropy * entropy_grad
+            + self.posterior_shift_weight * posterior_shift
+        )
+        return np.clip(urgency, 0.0, 1.0)
+
+    def adaptive_hysteresis(
+        self,
+        urgency: np.ndarray,
+        base_hysteresis: int,
+        min_hysteresis: int = 0,
+    ) -> np.ndarray:
+        """Reduce required regime persistence when transition urgency is high."""
+        base = max(int(base_hysteresis), 0)
+        floor = min(max(int(min_hysteresis), 0), base)
+        hyst_range = base - floor
+        adaptive = base - np.clip(urgency, 0.0, 1.0) * hyst_range
+        return np.maximum(np.rint(adaptive).astype(int), floor)
+
+    def fuse(
+        self,
+        cp_result: ChangepointResult,
+        entropy: np.ndarray,
+        confidence: np.ndarray,
+        posteriors: np.ndarray,
+        n_states: int,
+        base_hysteresis: int = 3,
+    ) -> dict[str, np.ndarray]:
+        """Return transition urgency, adaptive hysteresis, and confidence damping."""
+        urgency = self.compute_transition_urgency(
+            cp_result.changepoint_prob, entropy, posteriors, n_states
+        )
+        adaptive = self.adaptive_hysteresis(urgency, base_hysteresis)
+
+        T = min(len(confidence), len(cp_result.changepoint_prob), len(urgency))
+        enhanced_confidence = confidence[:T] * (
+            1.0 - 0.5 * np.clip(cp_result.changepoint_prob[:T], 0.0, 1.0)
+        )
+
+        return {
+            "urgency": urgency,
+            "adaptive_hysteresis": adaptive,
+            "enhanced_confidence": np.clip(enhanced_confidence, 0.0, 1.0),
+            "transition_alerts": np.where(urgency > self.urgency_threshold)[0],
+            "changepoint_prob": cp_result.changepoint_prob[:T],
+            "max_run_length": cp_result.max_run_length[:T],
+            "run_length_dist": cp_result.run_length_dist[:T],
+        }

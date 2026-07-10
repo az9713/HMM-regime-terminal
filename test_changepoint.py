@@ -338,3 +338,75 @@ class TestBOCDEdgeCases:
         assert len(res_high.detected_changepoints) >= len(
             res_low.detected_changepoints
         )
+
+
+class TestChangepointHMMFusion:
+    """Tests for BOCD/HMM transition fusion."""
+
+    def test_transition_urgency_shape_and_bounds(self):
+        cp_prob = np.linspace(0.0, 0.8, 50)
+        posteriors = np.column_stack([
+            np.linspace(0.9, 0.2, 50),
+            np.linspace(0.1, 0.8, 50),
+        ])
+        entropy = -np.sum(posteriors * np.log2(posteriors + 1e-12), axis=1)
+
+        from changepoint import ChangepointHMMFusion
+
+        fusion = ChangepointHMMFusion()
+        urgency = fusion.compute_transition_urgency(
+            cp_prob, entropy, posteriors, n_states=2
+        )
+
+        assert urgency.shape == (50,)
+        assert np.all(urgency >= 0.0)
+        assert np.all(urgency <= 1.0)
+
+    def test_adaptive_hysteresis_reduces_when_urgency_is_high(self):
+        from changepoint import ChangepointHMMFusion
+
+        fusion = ChangepointHMMFusion()
+        urgency = np.zeros(20)
+        urgency[10:15] = 1.0
+
+        hyst = fusion.adaptive_hysteresis(
+            urgency, base_hysteresis=4, min_hysteresis=1
+        )
+
+        assert np.all(hyst[:10] == 4)
+        assert np.all(hyst[10:15] == 1)
+        assert np.all(hyst >= 1)
+
+    def test_fuse_damps_confidence_and_returns_alerts(self):
+        from changepoint import ChangepointHMMFusion
+
+        cp_prob = np.zeros(30)
+        cp_prob[12:15] = 0.9
+        cp_result = ChangepointResult(
+            changepoint_prob=cp_prob,
+            run_length_dist=np.zeros((30, 10)),
+            max_run_length=np.arange(30),
+            detected_changepoints=[12],
+            hazard_rate=0.01,
+        )
+        posteriors = np.column_stack([
+            np.linspace(0.95, 0.1, 30),
+            np.linspace(0.05, 0.9, 30),
+        ])
+        entropy = -np.sum(posteriors * np.log2(posteriors + 1e-12), axis=1)
+        confidence = np.ones(30) * 0.8
+
+        fusion = ChangepointHMMFusion(urgency_threshold=0.2)
+        result = fusion.fuse(
+            cp_result, entropy, confidence, posteriors,
+            n_states=2, base_hysteresis=3,
+        )
+
+        assert set(result).issuperset({
+            "urgency",
+            "adaptive_hysteresis",
+            "enhanced_confidence",
+            "transition_alerts",
+        })
+        assert np.all(result["enhanced_confidence"] <= confidence)
+        assert len(result["transition_alerts"]) > 0

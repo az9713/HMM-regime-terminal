@@ -240,3 +240,25 @@ class TestComputePositionSize:
             for wr in [0.1, 0.5, 0.9]:
                 size = sg.compute_position_size(confidence=conf, win_rate=wr)
                 assert size >= 0.0
+
+
+def test_adaptive_hysteresis_can_reduce_entry_delay():
+    cfg = default_config()
+    cfg["strategy"]["hysteresis_bars"] = 5
+    sg = SignalGenerator(cfg)
+    df, states, posteriors, labels, confidence = make_signal_inputs(
+        n=20, regime="bull"
+    )
+
+    fixed = sg.generate_signals(df, states, posteriors, labels, confidence)
+    adaptive = sg.generate_signals(
+        df,
+        states,
+        posteriors,
+        labels,
+        confidence,
+        adaptive_hysteresis=np.zeros(len(df), dtype=int),
+    )
+
+    assert fixed.iloc[0] == 0
+    assert adaptive.iloc[0] == 1
