@@ -105,6 +105,7 @@ class SignalGenerator:
         posteriors: np.ndarray,
         labels: dict[int, str],
         confidence: np.ndarray,
+        adaptive_hysteresis: np.ndarray | None = None,
     ) -> pd.Series:
         """
         Generate trading signals: 1 (long), -1 (short), 0 (flat).
@@ -112,7 +113,8 @@ class SignalGenerator:
         Rules:
           - Enter long: bullish regime + min confirmations met + confidence above threshold
           - Enter short: bearish regime + min confirmations met + confidence above threshold
-          - Hysteresis: regime must persist for hysteresis_bars before acting
+          - Hysteresis: regime must persist before acting. When adaptive_hysteresis
+            is provided, use its per-bar requirement instead of the fixed setting.
           - Cooldown: no new signal within cooldown_bars of last signal
           - Min hold: once in a position, hold for at least min_hold_bars
         """
@@ -149,7 +151,10 @@ class SignalGenerator:
                 continue
 
             # Check hysteresis
-            if regime_persist[t] < self.hysteresis_bars:
+            hyst = self.hysteresis_bars
+            if adaptive_hysteresis is not None and t < len(adaptive_hysteresis):
+                hyst = int(adaptive_hysteresis[t])
+            if regime_persist[t] < hyst:
                 signals[t] = current_pos  # maintain current position
                 continue
 
