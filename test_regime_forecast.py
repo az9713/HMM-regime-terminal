@@ -12,6 +12,7 @@ from regime_forecast import (
     hitting_probability,
     horizon_forecast,
     kl_divergence,
+    mean_first_passage_times,
     n_step_distribution,
     regime_change_probability,
     regime_fragility_index,
@@ -412,3 +413,22 @@ class TestForecastFromDetector:
         assert fc.distribution.shape == (11, 2)
         assert 0.0 <= frag.index <= 1.0
         assert fc.regime_labels == ["bear", "bull"]
+
+
+class TestMeanFirstPassageTimes:
+    def test_shape_labels_and_diagonal(self):
+        labels = {0: "bull", 1: "bear"}
+        mfpt = mean_first_passage_times(_two_state(), labels)
+
+        assert list(mfpt.index) == ["bull", "bear"]
+        assert list(mfpt.columns) == ["bull", "bear"]
+        assert mfpt.shape == (2, 2)
+        assert mfpt.loc["bull", "bull"] == 0.0
+        assert mfpt.loc["bear", "bear"] == 0.0
+
+    def test_off_diagonal_times_are_positive_and_finite(self):
+        mfpt = mean_first_passage_times(_three_state())
+        off_diag = mfpt.to_numpy()[~np.eye(3, dtype=bool)]
+
+        assert np.all(np.isfinite(off_diag))
+        assert np.all(off_diag > 0.0)

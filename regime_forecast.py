@@ -166,6 +166,43 @@ def hitting_probability(
     return float(np.clip(fpd.sum(), 0.0, 1.0))
 
 
+def mean_first_passage_times(
+    transmat: np.ndarray,
+    labels: dict[int, str] | None = None,
+) -> pd.DataFrame:
+    """
+    Expected bars to first reach each destination regime from each source.
+
+    Uses the fundamental matrix identity for finite irreducible Markov chains:
+    M_ij = (Z_jj - Z_ij) / pi_j, where Z = (I - P + Pi)^-1 and pi is the
+    stationary distribution. Falls back to a pseudo-inverse for near-singular
+    transition matrices.
+    """
+    P = np.asarray(transmat, dtype=float)
+    n = P.shape[0]
+    pi = stationary_distribution(P)
+    pi = np.clip(pi, EPS, 1.0)
+    pi = pi / pi.sum()
+
+    pi_mat = np.tile(pi, (n, 1))
+    system = np.eye(n) - P + pi_mat
+    try:
+        Z = np.linalg.inv(system)
+    except np.linalg.LinAlgError:
+        Z = np.linalg.pinv(system)
+
+    mfpt = np.zeros((n, n))
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                mfpt[i, j] = 0.0
+            else:
+                mfpt[i, j] = max((Z[j, j] - Z[i, j]) / pi[j], 0.0)
+
+    names = [labels.get(i, f"state_{i}") if labels else f"state_{i}" for i in range(n)]
+    return pd.DataFrame(mfpt, index=names, columns=names)
+
+
 def regime_change_probability(
     transmat: np.ndarray,
     initial_belief: np.ndarray,

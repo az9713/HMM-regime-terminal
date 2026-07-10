@@ -22,9 +22,12 @@ from regime_analyzer import RegimeTransitionAnalyzer
 from multi_timeframe import run_multi_timeframe_analysis, TIMEFRAME_ORDER, DEFAULT_WEIGHTS
 from monte_carlo import MonteCarloEngine
 from regime_forecast import (
+    expected_regime_durations,
     horizon_forecast,
+    mean_first_passage_times,
     regime_fragility_index,
     fragility_adjusted_position,
+    survival_curve,
 )
 from changepoint import BayesianChangepointDetector
 
@@ -1955,6 +1958,58 @@ if run_btn:
         st.plotly_chart(fig_rc, use_container_width=True)
 
         # ── Actionable summary ──
+        # Regime persistence diagnostics ported from the predictive forecast PR.
+        st.markdown("---")
+        st.subheader("Regime Persistence Diagnostics")
+
+        current_state = int(np.argmax(last_post))
+        duration_estimates = expected_regime_durations(transmat)
+        persist_col1, persist_col2 = st.columns([2, 1])
+
+        with persist_col1:
+            fig_surv = go.Figure()
+            for state_id, label in labels.items():
+                surv = survival_curve(transmat, state_id, int(fc_horizon))
+                fig_surv.add_trace(go.Scatter(
+                    x=list(range(len(surv))),
+                    y=surv,
+                    mode="lines",
+                    name=label,
+                    line=dict(color=get_regime_color(label), width=2),
+                ))
+            fig_surv.update_layout(
+                template="plotly_dark", height=320,
+                xaxis_title="Bars ahead",
+                yaxis_title="P(still in same regime)",
+                yaxis=dict(range=[0, 1]),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02),
+            )
+            st.plotly_chart(fig_surv, use_container_width=True)
+
+        with persist_col2:
+            current_label = labels.get(current_state, f"state_{current_state}")
+            st.metric(
+                "Current Regime Duration",
+                f"{duration_estimates[current_state]:.1f} bars",
+                help="Expected holding time from the transition matrix diagonal.",
+            )
+            change_5 = fc_result.regime_change_prob[min(5, fc_result.horizon)]
+            st.metric(
+                "P(change in 5 bars)",
+                f"{change_5:.1%}",
+                help=f"Probability of leaving {current_label} within five bars.",
+            )
+
+        st.caption(
+            "Mean first-passage times show expected bars to first reach each "
+            "destination regime from each source regime."
+        )
+        mfpt = mean_first_passage_times(transmat, labels)
+        st.dataframe(
+            mfpt.style.format("{:.1f}"),
+            use_container_width=True,
+        )
+
         st.markdown("---")
         st.subheader("Actionable Summary")
 
